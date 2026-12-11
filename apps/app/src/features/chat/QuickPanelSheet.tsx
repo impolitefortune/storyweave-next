@@ -3,6 +3,7 @@ import { Maximize2, SlidersHorizontal, X } from 'lucide-react';
 import { useAppDataStore } from '../../stores/appDataStore';
 import { useChatStore } from '../../stores/chatStore';
 import { SessionEngineSection } from './SessionEngineSection';
+import { SessionMemoryToolsSection } from './SessionMemoryToolsSection';
 
 const SLOTS: ReadonlyArray<{ readonly slot: ModelRouteSlot; readonly label: string }> = [
   { slot: 'chat_slot_1', label: '槽位 1' },
@@ -199,6 +200,9 @@ export function QuickPanelSheet({ session }: QuickPanelSheetProps) {
 
         {/* 双轨引擎、叙事子阶段、规则包与状态栏模板配置 */}
         <SessionEngineSection session={session} />
+
+        {/* 分层增量记忆窗口与 RP 工具集快捷配置 */}
+        <SessionMemoryToolsSection session={session} />
 
         {/* 当前会话预设与附加世界书 */}
         <div

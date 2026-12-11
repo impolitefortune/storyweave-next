@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { useAppDataStore } from '../../stores/appDataStore';
 import { useChatStore } from '../../stores/chatStore';
 import { AgentLogsPanel } from './AgentLogsPanel';
+import { MemoryHitsCard } from './MemoryHitsCard';
 import { RuleSettlementPanel } from './RuleSettlementPanel';
 
 type InspectorTab = 'prompt' | 'rules' | 'agents';
@@ -33,6 +34,11 @@ export function ContextInspectorSheet({ draftInput }: ContextInspectorSheetProps
 
   const hasRuleSettlement = Boolean(lastTurnTrace?.ruleSettlement);
   const agentLogCount = lastTurnTrace?.agentLogs.length ?? 0;
+  const toolCalls = lastTurnTrace?.toolCalls ?? [];
+  const displayMemoryHits =
+    promptSource === 'live'
+      ? (livePreview?.retrievedMemoryHits ?? [])
+      : (lastTurnTrace?.retrievedMemoryHits ?? []);
 
   const handleCopyJson = () => {
     const payload =
@@ -40,7 +46,10 @@ export function ContextInspectorSheet({ draftInput }: ContextInspectorSheetProps
         ? displayMessages
         : activeTab === 'rules'
           ? (lastTurnTrace?.ruleSettlement ?? null)
-          : (lastTurnTrace?.agentLogs ?? []);
+          : {
+              agentLogs: lastTurnTrace?.agentLogs ?? [],
+              toolCalls,
+            };
     void navigator.clipboard?.writeText(JSON.stringify(payload, null, 2));
     setCopied(true);
     setTimeout(() => setCopied(false), 1200);
@@ -190,7 +199,7 @@ export function ContextInspectorSheet({ draftInput }: ContextInspectorSheetProps
               </div>
 
               {/* 统计概览 */}
-              <div className="grid grid-cols-3 gap-2 text-center">
+              <div className="grid grid-cols-2 gap-2 text-center sm:grid-cols-4">
                 <div
                   className="sw-control p-2"
                   style={{ backgroundColor: 'var(--sw-surface-high)' }}
@@ -216,7 +225,21 @@ export function ContextInspectorSheet({ draftInput }: ContextInspectorSheetProps
                       : (lastTurnTrace?.matchedWorldbookEntryIds.length ?? 0)}
                   </div>
                 </div>
+                <div
+                  className="sw-control p-2"
+                  style={{ backgroundColor: 'var(--sw-surface-high)' }}
+                >
+                  <div style={{ color: 'var(--sw-text-muted)' }}>召回记忆</div>
+                  <div className="mt-0.5 text-sm font-semibold">{displayMemoryHits.length}</div>
+                </div>
               </div>
+
+              <MemoryHitsCard
+                hits={displayMemoryHits}
+                {...(promptSource === 'live' && livePreview
+                  ? { droppedOldMessageCount: livePreview.droppedOldMessageCount }
+                  : {})}
+              />
 
               {/* 命中世界书明细 */}
               {promptSource === 'live' && livePreview && livePreview.worldbookHits.length > 0 && (
@@ -318,7 +341,9 @@ export function ContextInspectorSheet({ draftInput }: ContextInspectorSheetProps
             <RuleSettlementPanel rawSettlement={lastTurnTrace?.ruleSettlement ?? null} />
           )}
 
-          {activeTab === 'agents' && <AgentLogsPanel logs={lastTurnTrace?.agentLogs ?? []} />}
+          {activeTab === 'agents' && (
+            <AgentLogsPanel logs={lastTurnTrace?.agentLogs ?? []} toolCalls={toolCalls} />
+          )}
         </div>
       </div>
     </div>

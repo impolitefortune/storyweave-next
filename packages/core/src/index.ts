@@ -7,3 +7,7 @@ export * from './formats/index.js';
 export * from './prompt/index.js';
 export * from './rules/index.js';
 export * from './engine/index.js';
+export * from './memory/index.js';
+export * from './tools/index.js';
+export * from './studio/index.js';
+export * from './analytics/index.js';

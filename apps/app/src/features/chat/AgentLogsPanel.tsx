@@ -1,13 +1,24 @@
-import type { TurnTrace } from '@storyweave/core';
-import { Bot, Clock } from 'lucide-react';
+import type { TurnTrace, TurnTraceToolCall } from '@storyweave/core';
+import { Bot, Clock, Wrench } from 'lucide-react';
 import { describeAgentRole } from './inspectorTypes';
 
 interface AgentLogsPanelProps {
   readonly logs: TurnTrace['agentLogs'];
+  readonly toolCalls?: readonly TurnTraceToolCall[];
 }
 
-export function AgentLogsPanel({ logs }: AgentLogsPanelProps) {
-  if (logs.length === 0) {
+const TOOL_STATUS_STYLE: Record<
+  TurnTraceToolCall['status'],
+  { readonly label: string; readonly color: string }
+> = {
+  ok: { label: '成功', color: '#10b981' },
+  error: { label: '异常', color: '#ef4444' },
+  timeout: { label: '超时', color: '#f59e0b' },
+  aborted: { label: '已取消', color: '#64748b' },
+};
+
+export function AgentLogsPanel({ logs, toolCalls = [] }: AgentLogsPanelProps) {
+  if (logs.length === 0 && toolCalls.length === 0) {
     return (
       <div
         className="sw-control space-y-1.5 p-6 text-center text-xs"
@@ -46,6 +57,49 @@ export function AgentLogsPanel({ logs }: AgentLogsPanelProps) {
           累计耗时 {totalLatencyMs} ms
         </div>
       </div>
+
+      {/* 工具调用结构化追踪卡片 */}
+      {toolCalls.length > 0 && (
+        <div
+          className="sw-control space-y-2 p-3"
+          style={{ backgroundColor: 'var(--sw-surface-low)' }}
+          data-testid="inspector-tool-calls"
+        >
+          <div className="flex items-center gap-1.5 font-semibold">
+            <Wrench className="h-3.5 w-3.5" style={{ color: 'var(--sw-primary)' }} />
+            RP 工具调用追踪（{toolCalls.length} 次）
+          </div>
+          <div className="space-y-1.5">
+            {toolCalls.map((tc) => {
+              const badge = TOOL_STATUS_STYLE[tc.status];
+              return (
+                <div
+                  key={tc.callId}
+                  className="rounded p-2"
+                  style={{ backgroundColor: 'var(--sw-surface-high)' }}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-1 text-[11px]">
+                    <span className="font-mono font-semibold">{tc.toolName}</span>
+                    <div className="flex items-center gap-2">
+                      <span style={{ color: badge.color }}>{badge.label}</span>
+                      <span className="font-mono" style={{ color: 'var(--sw-text-muted)' }}>
+                        {tc.latencyMs} ms
+                      </span>
+                    </div>
+                  </div>
+                  <div
+                    className="mt-0.5 truncate font-mono text-[10px]"
+                    style={{ color: 'var(--sw-text-muted)' }}
+                  >
+                    参数：{tc.argsSummary || '{}'}
+                  </div>
+                  <div className="mt-0.5 text-[11px]">{tc.resultSummary}</div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {/* 逐条 Agent 原始 I/O 卡片 */}
       <div className="space-y-2">

@@ -4,6 +4,7 @@ import { AppShell } from './components/AppShell';
 import { AnalyticsPage } from './features/analytics/AnalyticsPage';
 import { CharactersPage } from './features/characters/CharactersPage';
 import { ChatPage } from './features/chat/ChatPage';
+import { MemoryPage } from './features/memory/MemoryPage';
 import { isOnboardingDismissed } from './features/onboarding/onboardingState';
 import { OnboardingWizard } from './features/onboarding/OnboardingWizard';
 import { PresetsPage } from './features/presets/PresetsPage';
@@ -14,10 +15,13 @@ import { FormulasSubPage } from './features/rules/FormulasSubPage';
 import { RacesSubPage } from './features/rules/RacesSubPage';
 import { RulesLayoutPage } from './features/rules/RulesLayoutPage';
 import { SettingsPage } from './features/settings/SettingsPage';
+import { StudioPage } from './features/studio/StudioPage';
 import { TemplatesPage } from './features/templates/TemplatesPage';
+import { ToolsPage } from './features/tools/ToolsPage';
 import { WorldbookPage } from './features/worldbook/WorldbookPage';
 import { ModulePlaceholderPage } from './pages/ModulePlaceholderPage';
 import { NAV_ITEMS } from './routes/navigation';
+import { getAppRuntime } from './services/runtime';
 import { useAppDataStore } from './stores/appDataStore';
 import { useChatStore } from './stores/chatStore';
 import { useNarrativeAssetStore } from './stores/narrativeAssetStore';
@@ -26,8 +30,11 @@ import { useThemeStore } from './stores/themeStore';
 const IMPLEMENTED_PATHS = new Set([
   '/',
   '/characters',
+  '/memory',
+  '/tools',
   '/rules',
   '/templates',
+  '/studio',
   '/worldbook',
   '/presets',
   '/analytics',
@@ -45,6 +52,14 @@ export function App() {
     syncDocument();
     void hydrate();
     void hydrateAssets();
+    const runner = getAppRuntime().memoryRunner;
+    if (!runner) return;
+    return runner.subscribe((_sid, status) => {
+      if (status.state === 'idle' && status.lastCompletedAt !== null) {
+        void hydrateAssets();
+        void hydrate();
+      }
+    });
   }, [syncDocument, hydrate, hydrateAssets]);
 
   useEffect(() => {
@@ -60,6 +75,8 @@ export function App() {
         <Routes>
           <Route path="/" element={<ChatPage onOpenOnboarding={() => setOnboardingOpen(true)} />} />
           <Route path="/characters" element={<CharactersPage />} />
+          <Route path="/memory" element={<MemoryPage />} />
+          <Route path="/tools" element={<ToolsPage />} />
           <Route path="/rules" element={<RulesLayoutPage />}>
             <Route index element={<Navigate to="attributes" replace />} />
             <Route path="attributes" element={<AttributesSubPage />} />
@@ -69,6 +86,7 @@ export function App() {
             <Route path="equipments" element={<EquipmentsSubPage />} />
           </Route>
           <Route path="/templates" element={<TemplatesPage />} />
+          <Route path="/studio" element={<StudioPage />} />
           <Route path="/worldbook" element={<WorldbookPage />} />
           <Route path="/presets" element={<PresetsPage />} />
           <Route path="/analytics" element={<AnalyticsPage />} />

@@ -3,10 +3,41 @@ import type { GenerationParams, ModelRouteSlot, Provider } from '../types/provid
 
 export type LlmMessageRole = 'system' | 'user' | 'assistant' | 'tool';
 
+/** 模型发起的单次 Function Calling 调用请求 */
+export interface LlmToolCall {
+  readonly id: string;
+  readonly name: string;
+  /** 规范化后的 JSON 字符串参数（各协议统一收敛到此格式） */
+  readonly argumentsJson: string;
+}
+
+/** 流式返回中的增量工具调用分片 */
+export interface LlmToolCallDelta {
+  readonly index: number;
+  readonly id?: string;
+  readonly name?: string;
+  readonly argumentsDelta?: string;
+}
+
+/** 跨协议统一的 Function Calling 工具定义 */
+export interface LlmToolDefinition {
+  readonly name: string;
+  readonly description: string;
+  readonly parameters: Record<string, unknown>;
+}
+
+/** 工具调用选择策略 */
+export type LlmToolChoice =
+  'auto' | 'none' | 'required' | { readonly type: 'function'; readonly name: string };
+
 export interface LlmMessage {
   readonly role: LlmMessageRole;
   readonly content: string;
   readonly name?: string;
+  /** assistant 发起的工具调用列表 */
+  readonly toolCalls?: readonly LlmToolCall[];
+  /** role === 'tool' 时关联的工具调用 ID */
+  readonly toolCallId?: string;
 }
 
 export interface HttpRequest {
@@ -49,6 +80,7 @@ export type LlmResponseFormat =
 export interface LlmStreamDelta {
   readonly text?: string;
   readonly reasoning?: string;
+  readonly toolCallDeltas?: readonly LlmToolCallDelta[];
 }
 
 export interface LlmUsage {
@@ -66,16 +98,22 @@ export interface LlmRequest {
   readonly messages: readonly LlmMessage[];
   readonly params?: Partial<GenerationParams>;
   readonly responseFormat?: LlmResponseFormat;
+  /** 可选 Function Calling 工具清单 */
+  readonly tools?: readonly LlmToolDefinition[];
+  /** 可选工具调用策略 */
+  readonly toolChoice?: LlmToolChoice;
   readonly signal?: AbortSignalLike;
   readonly onDelta?: (delta: LlmStreamDelta) => void;
 }
 
 export type DegradableParamGroup =
-  'thinking' | 'response_format' | 'stream_options' | 'sampling_advanced';
+  'thinking' | 'response_format' | 'stream_options' | 'sampling_advanced' | 'tools';
 
 export interface LlmResult {
   readonly text: string;
   readonly reasoning: string;
+  /** 模型本轮请求执行的工具调用列表（未触发时省略） */
+  readonly toolCalls?: readonly LlmToolCall[];
   readonly finishReason: string | null;
   readonly usage: LlmUsage;
   readonly latencyMs: number;

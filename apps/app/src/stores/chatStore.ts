@@ -12,7 +12,7 @@ import {
   planSwitchBranch,
   resolveActivePath,
 } from '../features/chat/messageTree';
-import { buildSessionQuickPrompt } from '../services/chatExecutor';
+import { buildSessionQuickPrompt, type SessionQuickPromptPreview } from '../services/chatExecutor';
 import { getAppRuntime } from '../services/runtime';
 import {
   executeAndPersistDualTrackTurn,
@@ -45,7 +45,7 @@ interface ChatState {
   clearError: () => void;
 
   loadSession: (sessionId: string | null) => Promise<void>;
-  previewPromptForDraft: (draftInput?: string) => BuildQuickChatPromptResult | null;
+  previewPromptForDraft: (draftInput?: string) => SessionQuickPromptPreview | null;
   sendMessage: (
     rawInput: string,
     options?: { branchFromParentId?: string | null; visibility?: MessageVisibility },
@@ -146,13 +146,14 @@ export const useChatStore = create<ChatState>((set, get) => ({
     const { activeSessionId, messages } = get();
     if (!activeSessionId) return null;
     const data = useAppDataStore.getState();
+    const assets = useNarrativeAssetStore.getState();
     const session = data.sessions.find((s) => s.id === activeSessionId);
     if (!session) return null;
     const path = resolveActivePath(messages, session.activeLeafMessageId);
     return buildSessionQuickPrompt(
       session,
       path,
-      data,
+      { ...data, memories: assets.memories },
       draftInput?.trim() ? draftInput : undefined,
     );
   },
@@ -226,7 +227,11 @@ export const useChatStore = create<ChatState>((set, get) => ({
 
       set({ lastPromptResult: result.primaryPromptResult });
       await useAppDataStore.getState().hydrate();
-      await get().loadSession(session.id);
+      if (get().activeSessionId === session.id) {
+        await get().loadSession(session.id);
+      }
+      // 主回合落盘完成后后台并发检查是否触发增量记忆补录（不阻塞对话、独立于 turnLock）
+      runtime.memoryRunner?.scheduleSessionSummary(session.id);
     } catch (err) {
       if (!(err instanceof LlmAbortedError)) {
         set({ errorBanner: err instanceof Error ? err.message : String(err) });
@@ -282,7 +287,9 @@ export const useChatStore = create<ChatState>((set, get) => ({
 
       set({ lastPromptResult: result.primaryPromptResult });
       await useAppDataStore.getState().hydrate();
-      await get().loadSession(session.id);
+      if (get().activeSessionId === session.id) {
+        await get().loadSession(session.id);
+      }
     } catch (err) {
       if (!(err instanceof LlmAbortedError)) {
         set({ errorBanner: err instanceof Error ? err.message : String(err) });
@@ -365,6 +372,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     const { activeSessionId, messages } = get();
     const target = messages.find((m) => m.id === messageId);
     if (!activeSessionId || !target) return;
+    getAppRuntime().memoryRunner?.cancel(activeSessionId);
     const toDelete = collectSubtreeIds(messages, messageId);
     const now = Date.now();
     await getAppRuntime().storage.transaction(['messages', 'sessions'], 'readwrite', async (tx) => {

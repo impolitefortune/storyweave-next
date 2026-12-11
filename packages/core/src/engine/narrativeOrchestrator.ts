@@ -1,18 +1,13 @@
 import type { LlmGateway } from '../llm/gateway.js';
 import type { PromptBlock } from '../llm/messages.js';
-import { LlmAbortedError, type LlmMessage, type LlmResult } from '../llm/types.js';
+import { LlmAbortedError, type LlmHttpTransport, type SecretResolver } from '../llm/types.js';
 import type { BuildQuickChatPromptResult } from '../prompt/promptBuilder.js';
 import { buildQuickChatPrompt } from '../prompt/promptBuilder.js';
 import { applyRegexPipeline } from '../prompt/regexPipeline.js';
-import {
-  arbitrateAction,
-  type ActionArbitrationContext,
-  type ActionIntent,
-  type ActionVerdict,
-} from '../rules/actionArbiter.js';
+import type { ActionArbitrationContext, ActionIntent } from '../rules/actionArbiter.js';
 import type { StateChangeProposal } from '../rules/conflictArbiter.js';
 import type { EquippedItemInput } from '../rules/equipmentEngine.js';
-import { evaluateRuleTurn, type RuleTurnEvaluation } from '../rules/ruleEvaluator.js';
+import type { WebSearchAdapterConfig } from '../tools/toolTypes.js';
 import type {
   AbortSignalLike,
   Character,
@@ -20,7 +15,6 @@ import type {
   Message,
   MessageVisibility,
   ModelRoute,
-  ModelRouteSlot,
   Persona,
   PresetModule,
   Provider,
@@ -28,6 +22,8 @@ import type {
   RulePack,
   Session,
   TurnTrace,
+  TurnTraceMemoryHit,
+  TurnTraceToolCall,
   UiTemplate,
   UsageCategory,
   Worldbook,
@@ -36,26 +32,28 @@ import type {
 import {
   buildDirectorMessages,
   buildNarratorMessages,
-  formatRuleTruthBlock,
   parseDirectorOutput,
-  recoverPreviousRuleState,
-  resolveStageCallTarget,
 } from './narrativeStages.js';
 import {
   buildQuickStatusPromptBlock,
-  buildRuleAgentMessages,
-  buildRuleMessageSnapshot,
   extractQuickStatusFromText,
-  parseRuleAgentOutput,
   readSnapshotMeta,
 } from './statusExtraction.js';
+import {
+  buildLayeredMemoryForViewer,
+  callCharacterStageWithTools,
+  callStageLlm,
+  executeRuleSettlementStage,
+  mergeTraceMemoryHits,
+  toStageUsageEntry,
+} from './turnContext.js';
 import {
   getMessageActiveContent,
   isVisibilityAllowedForCharacter,
   projectPromptForCharacter,
 } from './visibilityProjection.js';
 
-export type DualTrackStage = 'rules' | 'director' | 'characters' | 'narrator' | 'quick';
+export type DualTrackStage = 'rules' | 'director' | 'characters' | 'narrator' | 'quick' | 'tools';
 
 export interface DualTrackGeneratedMessage {
   readonly speakerCharacterId: string | null;
@@ -108,6 +106,13 @@ export interface DualTrackTurnInput {
   readonly skipRuleAgentLlm?: boolean;
   /** 多角色并行时手动限定本回合发言角色 ID（可选） */
   readonly forcedSpeakerIds?: readonly string[];
+  /** 可选联网检索适配器配置（供 web_search 工具按需使用） */
+  readonly webSearchConfig?: WebSearchAdapterConfig;
+  /** 可选 HTTP 传输与密钥解析器（供 web_search 工具动态读取 ISecretStore） */
+  readonly httpTransport?: LlmHttpTransport;
+  readonly resolveSecret?: SecretResolver;
+  /** 可选确定性掷骰默认种子（用于回放与自动化测试） */
+  readonly defaultDiceSeed?: string | number;
   readonly onStageChange?: (stage: DualTrackStage) => void;
   readonly onDelta?: (delta: {
     readonly text?: string;
@@ -122,6 +127,8 @@ export interface DualTrackTurnResult {
   readonly characterPromptMap: Record<string, BuildQuickChatPromptResult>;
   readonly ruleSettlement: Record<string, unknown> | null;
   readonly agentLogs: TurnTrace['agentLogs'];
+  readonly retrievedMemoryHits: TurnTraceMemoryHit[];
+  readonly toolCalls: TurnTraceToolCall[];
   readonly usageEntries: DualTrackUsageEntry[];
   readonly finalStatusSnapshot: Record<string, unknown> | null;
 }
@@ -130,54 +137,6 @@ function assertNotAborted(signal: AbortSignalLike): void {
   if (signal.aborted) {
     throw new LlmAbortedError();
   }
-}
-
-function toUsageEntry(result: LlmResult, category: UsageCategory): DualTrackUsageEntry {
-  return {
-    providerId: result.providerId,
-    modelId: result.modelId,
-    category,
-    inputTokens: result.usage.inputTokens,
-    cachedTokens: result.usage.cachedTokens,
-    outputTokens: result.usage.outputTokens,
-    latencyMs: result.latencyMs,
-  };
-}
-
-async function callStageLlm(input: {
-  readonly gateway: LlmGateway;
-  readonly preferredSlot: ModelRouteSlot;
-  readonly fallbackSlot: ModelRouteSlot;
-  readonly routes: readonly ModelRoute[];
-  readonly providers: readonly Provider[];
-  readonly messages: readonly LlmMessage[];
-  readonly signal: AbortSignalLike;
-  readonly allowStream: boolean;
-  readonly jsonMode?: boolean;
-  readonly onDelta?: (delta: { readonly text?: string; readonly reasoning?: string }) => void;
-}): Promise<LlmResult> {
-  assertNotAborted(input.signal);
-  const target = resolveStageCallTarget(
-    input.preferredSlot,
-    input.fallbackSlot,
-    input.routes,
-    input.providers,
-    input.allowStream,
-  );
-  const req = {
-    ...(target.kind === 'slot'
-      ? { slot: target.slot }
-      : { provider: target.provider, modelId: target.modelId }),
-    messages: input.messages,
-    ...(input.jsonMode ? { responseFormat: { type: 'json_object' as const } } : {}),
-    signal: input.signal,
-    ...(input.onDelta ? { onDelta: input.onDelta } : {}),
-  };
-  const result = target.stream
-    ? await input.gateway.stream(req)
-    : await input.gateway.complete(req);
-  assertNotAborted(input.signal);
-  return result;
 }
 
 /** 找出历史路径中最近一次有效状态快照（供轻聊浅合并或回退使用） */
@@ -208,10 +167,10 @@ export async function runDualTrackTurn(input: DualTrackTurnInput): Promise<DualT
 
   const agentLogs: TurnTrace['agentLogs'] = [];
   const usageEntries: DualTrackUsageEntry[] = [];
+  let retrievedMemoryHits: TurnTraceMemoryHit[] = [];
+  const toolCalls: TurnTraceToolCall[] = [];
   const characterPromptMap: Record<string, BuildQuickChatPromptResult> = {};
   let ruleSettlement: Record<string, unknown> | null = null;
-  let ruleEvaluation: RuleTurnEvaluation | null = null;
-  let actionVerdict: ActionVerdict | undefined;
   let ruleTruthBlock: PromptBlock | null = null;
   let finalStatusSnapshot: Record<string, unknown> | null = null;
 
@@ -233,77 +192,27 @@ export async function runDualTrackTurn(input: DualTrackTurnInput): Promise<DualT
   // ==================== 阶段 A：叙事模式确定性规则结算 ====================
   if (isNarrative && cfg.enableRuleEngine && input.rulePack) {
     input.onStageChange?.('rules');
-    const recovered = recoverPreviousRuleState(historyMessages, input.rulePack, characters[0]);
-    const nextTurn = recovered.previousTurn + 1;
-
-    let structuredIntent = input.structuredIntent;
-    const allProposals: StateChangeProposal[] = [...(input.manualProposals ?? [])];
-
-    if (!input.skipRuleAgentLlm && effectiveUserText.trim()) {
-      const ruleMsgs = buildRuleAgentMessages({
-        rulePack: input.rulePack,
-        currentValues: recovered.currentValues,
-        userInput: effectiveUserText,
-        locationIds: input.actionContext?.locations?.map((l) => l.id),
-      });
-      const startedAt = Date.now();
-      const ruleLlm = await callStageLlm({
-        gateway: input.gateway,
-        preferredSlot: 'rule_arbiter',
-        fallbackSlot: session.activeRouteSlot,
-        routes: input.modelRoutes,
-        providers: input.providers,
-        messages: ruleMsgs,
-        signal: input.signal,
-        allowStream: false,
-        jsonMode: true,
-      });
-      usageEntries.push(toUsageEntry(ruleLlm, 'rule_agent'));
-      const parsed = parseRuleAgentOutput(ruleLlm.text, Date.now());
-      if (!structuredIntent && parsed.actionIntent) {
-        structuredIntent = parsed.actionIntent;
-      }
-      allProposals.push(...parsed.proposals);
-      agentLogs.push({
-        agent: 'rule_arbiter',
-        inputSummary: effectiveUserText.slice(0, 120),
-        outputSummary: parsed.valid
-          ? `结构化意图=${parsed.actionIntent?.type ?? 'none'}, 提案数=${parsed.proposals.length}`
-          : `JSON解析降级，原文=${ruleLlm.text.slice(0, 100)}`,
-        latencyMs: ruleLlm.latencyMs || Date.now() - startedAt,
-      });
-    }
-
-    // 行动硬规则裁决：优先走结构化 ActionIntent，避免启发式文本误判
-    if (input.actionContext && (structuredIntent || effectiveUserText.trim())) {
-      actionVerdict = arbitrateAction(structuredIntent ?? effectiveUserText, input.actionContext);
-    }
-
-    ruleEvaluation = evaluateRuleTurn(input.rulePack, {
-      turn: nextTurn,
-      raceId: characters[0]?.raceId ?? null,
-      currentValues: recovered.currentValues,
-      equippedItems: input.equippedItems,
-      proposals: allProposals,
+    const ruleStage = await executeRuleSettlementStage({
+      gateway: input.gateway,
+      session,
+      rulePack: input.rulePack,
+      ...(characters[0] ? { primaryCharacter: characters[0] } : {}),
+      historyMessages,
+      effectiveUserText,
+      ...(input.structuredIntent ? { structuredIntent: input.structuredIntent } : {}),
+      ...(input.manualProposals ? { manualProposals: input.manualProposals } : {}),
+      ...(input.actionContext ? { actionContext: input.actionContext } : {}),
+      ...(input.equippedItems ? { equippedItems: input.equippedItems } : {}),
+      ...(input.skipRuleAgentLlm !== undefined ? { skipRuleAgentLlm: input.skipRuleAgentLlm } : {}),
+      modelRoutes: input.modelRoutes,
+      providers: input.providers,
+      signal: input.signal,
     });
-
-    ruleTruthBlock = formatRuleTruthBlock(ruleEvaluation, actionVerdict);
-    finalStatusSnapshot = buildRuleMessageSnapshot(ruleEvaluation, {
-      ...(actionVerdict && !actionVerdict.allowed ? { blockedReason: actionVerdict.message } : {}),
-      now: Date.now(),
-    });
-    ruleSettlement = {
-      turn: ruleEvaluation.turn,
-      baseValues: ruleEvaluation.baseValues,
-      effectiveValues: ruleEvaluation.effectiveValues,
-      decayChanges: ruleEvaluation.decayChanges,
-      cycles: ruleEvaluation.cycles,
-      conflictResolution: ruleEvaluation.conflictResolution,
-      formulaTraces: ruleEvaluation.formulaTraces,
-      ...(structuredIntent ? { actionIntent: structuredIntent } : {}),
-      ...(actionVerdict ? { actionVerdict } : {}),
-      issues: ruleEvaluation.issues,
-    };
+    usageEntries.push(...ruleStage.usageEntries);
+    agentLogs.push(...ruleStage.agentLogs);
+    ruleTruthBlock = ruleStage.ruleTruthBlock;
+    finalStatusSnapshot = ruleStage.finalStatusSnapshot;
+    ruleSettlement = ruleStage.ruleSettlement;
   }
 
   // ==================== 阶段 B：导演选人（群聊可选） ====================
@@ -332,7 +241,7 @@ export async function runDualTrackTurn(input: DualTrackTurnInput): Promise<DualT
       allowStream: false,
       jsonMode: true,
     });
-    usageEntries.push(toUsageEntry(dirResult, 'chat'));
+    usageEntries.push(toStageUsageEntry(dirResult, 'chat'));
     const decision = parseDirectorOutput(
       dirResult.text,
       candidateCharacters.map((c) => c.id),
@@ -363,7 +272,17 @@ export async function runDualTrackTurn(input: DualTrackTurnInput): Promise<DualT
   let primaryPromptResult: BuildQuickChatPromptResult | null = null;
 
   if (selectedCharacters.length === 0) {
-    // 无角色兜底：走基础单轮对话
+    // 无角色兜底：同样应用分层记忆滑动窗口、相关性召回与 RP 工具循环
+    const { layered, dynamicBlocks: memoryDynamicBlocks } = buildLayeredMemoryForViewer({
+      session,
+      historyMessages,
+      memories,
+      ...(input.userInput !== undefined ? { userInput: input.userInput } : {}),
+      viewerCharacterId: null,
+      enablePrivateMemory: enablePrivateIsolation,
+    });
+    retrievedMemoryHits = mergeTraceMemoryHits(retrievedMemoryHits, layered.retrievedHits);
+
     const fallbackPrompt = buildQuickChatPrompt({
       ...(input.persona ? { persona: input.persona } : {}),
       ...(input.presetModules ? { presetModules: input.presetModules } : {}),
@@ -371,7 +290,8 @@ export async function runDualTrackTurn(input: DualTrackTurnInput): Promise<DualT
       worldbookEntries: input.worldbookEntries ?? [],
       boundWorldbookIds: session.worldbookIds,
       regexRules,
-      history: historyMessages
+      memories: layered.staticMemoryLines,
+      history: layered.windowedMessages
         .filter((m) => m.role === 'user' || m.role === 'assistant')
         .map((m) => ({
           role: m.role as 'user' | 'assistant',
@@ -379,21 +299,40 @@ export async function runDualTrackTurn(input: DualTrackTurnInput): Promise<DualT
         })),
       ...(input.userInput !== undefined ? { userInput: input.userInput } : {}),
       sessionId: session.id,
-      extraDynamicBlocks: sharedDynamicBlocks,
+      extraDynamicBlocks: [...memoryDynamicBlocks, ...sharedDynamicBlocks],
     });
     primaryPromptResult = fallbackPrompt;
-    const res = await callStageLlm({
+    const toolRun = await callCharacterStageWithTools({
       gateway: input.gateway,
-      preferredSlot: session.activeRouteSlot,
-      fallbackSlot: session.activeRouteSlot,
+      session,
+      characters,
+      ...(input.persona ? { persona: input.persona } : {}),
+      historyMessages,
+      viewerCharacterId: null,
+      enablePrivateMemory: enablePrivateIsolation,
       routes: input.modelRoutes,
       providers: input.providers,
       messages: fallbackPrompt.messages,
       signal: input.signal,
       allowStream: true,
+      ...(input.webSearchConfig ? { webSearchConfig: input.webSearchConfig } : {}),
+      ...(input.httpTransport ? { httpTransport: input.httpTransport } : {}),
+      ...(input.resolveSecret ? { resolveSecret: input.resolveSecret } : {}),
+      ...(input.defaultDiceSeed !== undefined ? { defaultDiceSeed: input.defaultDiceSeed } : {}),
+      onToolExecuting: () => input.onStageChange?.('tools'),
       onDelta: (d) => input.onDelta?.({ ...d, speakerCharacterId: null }),
     });
-    usageEntries.push(toUsageEntry(res, 'chat'));
+    usageEntries.push(...toolRun.usageEntries);
+    toolCalls.push(...toolRun.toolTraces);
+    for (const tc of toolRun.toolTraces) {
+      agentLogs.push({
+        agent: `tool:${tc.toolName}`,
+        inputSummary: tc.argsSummary || '{}',
+        outputSummary: `[${tc.status}] ${tc.resultSummary}`,
+        latencyMs: tc.latencyMs,
+      });
+    }
+    const res = toolRun.finalResult;
     const cleanedText = applyRegexPipeline(res.text, regexRules, {
       stage: 'output',
       activeCharacterIds,
@@ -412,13 +351,24 @@ export async function runDualTrackTurn(input: DualTrackTurnInput): Promise<DualT
     const prevSnapshot = findLastSnapshot(historyMessages);
     const prevQuickTurn = readSnapshotMeta(prevSnapshot)?.turn ?? 0;
 
-    // 预先为每个角色独立做物理级视角投影（保障零跨角色上下文污染）
+    // 预先为每个角色独立做物理级视角投影与分层记忆窗口/召回（保障零跨角色上下文污染）
     const projectedJobs = selectedCharacters.map((char) => {
+      const { layered, dynamicBlocks: memoryDynamicBlocks } = buildLayeredMemoryForViewer({
+        session,
+        historyMessages,
+        memories,
+        ...(input.userInput !== undefined ? { userInput: input.userInput } : {}),
+        viewerCharacterId: char.id,
+        enablePrivateMemory: enablePrivateIsolation,
+      });
+      retrievedMemoryHits = mergeTraceMemoryHits(retrievedMemoryHits, layered.retrievedHits);
+
       const prompt = projectPromptForCharacter({
         targetCharacter: char,
         allCharacters: characters,
-        historyMessages,
+        historyMessages: layered.windowedMessages,
         allMemories: memories,
+        overrideStaticMemories: layered.staticMemoryLines,
         enablePrivateMemory: enablePrivateIsolation,
         isGroup: session.isGroup,
         ...(input.persona ? { persona: input.persona } : {}),
@@ -431,7 +381,7 @@ export async function runDualTrackTurn(input: DualTrackTurnInput): Promise<DualT
         userInputVisibility: userVisibility,
         ...(stageDirection ? { stageDirection } : {}),
         sessionId: session.id,
-        extraDynamicBlocks: sharedDynamicBlocks,
+        extraDynamicBlocks: [...memoryDynamicBlocks, ...sharedDynamicBlocks],
       });
       characterPromptMap[char.id] = prompt;
       return { char, prompt };
@@ -441,23 +391,34 @@ export async function runDualTrackTurn(input: DualTrackTurnInput): Promise<DualT
 
     const settled = await Promise.allSettled(
       projectedJobs.map(async ({ char, prompt }) => {
-        const llmRes = await callStageLlm({
+        const toolRun = await callCharacterStageWithTools({
           gateway: input.gateway,
-          preferredSlot: session.activeRouteSlot,
-          fallbackSlot: session.activeRouteSlot,
+          session,
+          characters,
+          ...(input.persona ? { persona: input.persona } : {}),
+          historyMessages,
+          viewerCharacterId: char.id,
+          enablePrivateMemory: enablePrivateIsolation,
           routes: input.modelRoutes,
           providers: input.providers,
           messages: prompt.messages,
           signal: input.signal,
           allowStream: !isParallel,
+          ...(input.webSearchConfig ? { webSearchConfig: input.webSearchConfig } : {}),
+          ...(input.httpTransport ? { httpTransport: input.httpTransport } : {}),
+          ...(input.resolveSecret ? { resolveSecret: input.resolveSecret } : {}),
+          ...(input.defaultDiceSeed !== undefined
+            ? { defaultDiceSeed: input.defaultDiceSeed }
+            : {}),
+          onToolExecuting: () => input.onStageChange?.('tools'),
           onDelta: (d) => input.onDelta?.({ ...d, speakerCharacterId: char.id }),
         });
-        const cleaned = applyRegexPipeline(llmRes.text, regexRules, {
+        const cleaned = applyRegexPipeline(toolRun.finalResult.text, regexRules, {
           stage: 'output',
           activeCharacterIds,
           sessionId: session.id,
         }).text;
-        return { char, llmRes, cleaned };
+        return { char, toolRun, cleaned };
       }),
     );
 
@@ -486,8 +447,18 @@ export async function runDualTrackTurn(input: DualTrackTurnInput): Promise<DualT
         continue;
       }
 
-      const { llmRes, cleaned } = outcome.value;
-      usageEntries.push(toUsageEntry(llmRes, 'chat'));
+      const { toolRun, cleaned } = outcome.value;
+      const llmRes = toolRun.finalResult;
+      usageEntries.push(...toolRun.usageEntries);
+      toolCalls.push(...toolRun.toolTraces);
+      for (const tc of toolRun.toolTraces) {
+        agentLogs.push({
+          agent: `tool:${tc.toolName}`,
+          inputSummary: tc.argsSummary || '{}',
+          outputSummary: `[${tc.status}] ${tc.resultSummary}`,
+          latencyMs: tc.latencyMs,
+        });
+      }
       let replyText = cleaned;
 
       // 轻聊模式下剥离并合并状态栏变量块
@@ -550,7 +521,7 @@ export async function runDualTrackTurn(input: DualTrackTurnInput): Promise<DualT
       allowStream: true,
       onDelta: (d) => input.onDelta?.({ ...d, speakerCharacterId: null }),
     });
-    usageEntries.push(toUsageEntry(narRes, 'chat'));
+    usageEntries.push(toStageUsageEntry(narRes, 'chat'));
     const narClean = applyRegexPipeline(narRes.text, regexRules, {
       stage: 'output',
       activeCharacterIds,
@@ -590,6 +561,8 @@ export async function runDualTrackTurn(input: DualTrackTurnInput): Promise<DualT
     characterPromptMap,
     ruleSettlement,
     agentLogs,
+    retrievedMemoryHits,
+    toolCalls,
     usageEntries,
     finalStatusSnapshot,
   };

@@ -14,8 +14,16 @@ const AGENT_SLOTS: ReadonlyArray<{
   { slot: 'rule_arbiter', label: '规则裁决代理', hint: '结构化行动意图与状态提案抽取' },
   { slot: 'director', label: '导演选人代理', hint: '群聊多角色出场调度与场景指令' },
   { slot: 'narrator', label: '独立旁白代理', hint: '多角色演绎后的客观收束旁白' },
-  { slot: 'memory_summary', label: '记忆摘要代理', hint: '分层记忆增量总结（预留 Phase 5）' },
-  { slot: 'studio', label: '创作工坊代理', hint: '对话式辅助生成素材（预留 Phase 5）' },
+  {
+    slot: 'memory_summary',
+    label: '记忆摘要代理',
+    hint: '分层记忆后台并发增量总结与高价值事实提炼',
+  },
+  {
+    slot: 'studio',
+    label: '创作工坊代理',
+    hint: 'AI 创作工坊对话式生成角色卡 / 世界书 / 规则包 / 状态栏模板',
+  },
 ];
 
 interface ModelRoutesSectionProps {

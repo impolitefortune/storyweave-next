@@ -96,6 +96,10 @@ describe('inspectorTypes', () => {
     expect(describeAgentRole('director').stage).toBe('导演阶段');
     expect(describeAgentRole('narrator').label).toBe('独立旁白代理');
     expect(describeAgentRole('character:林晚').label).toBe('角色 · 林晚');
+    expect(describeAgentRole('tool:roll_dice_or_draw')).toEqual({
+      label: '工具 · roll_dice_or_draw',
+      stage: '工具调用',
+    });
     expect(formatConflictSource('hard_rule')).toBe('硬规则');
   });
 });

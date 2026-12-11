@@ -26,6 +26,7 @@ const STAGE_LABEL: Record<DualTrackStage, string> = {
   characters: '多角色视角推演中…',
   narrator: '独立旁白收束中…',
   quick: '正在生成…',
+  tools: '正在调用 RP 工具…',
 };
 
 interface ChatPageProps {

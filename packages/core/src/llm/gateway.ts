@@ -9,6 +9,7 @@ import type {
   LlmHttpTransport,
   LlmRequest,
   LlmResult,
+  LlmToolCall,
   LlmUsage,
   SecretResolver,
 } from './types.js';
@@ -19,6 +20,7 @@ const DEGRADE_ORDER: readonly DegradableParamGroup[] = [
   'response_format',
   'stream_options',
   'sampling_advanced',
+  'tools',
 ];
 
 export interface RetryPolicy {
@@ -160,6 +162,8 @@ export class LlmGateway {
         params: target.params,
         stream: useStream,
         responseFormat: request.responseFormat,
+        tools: request.tools,
+        toolChoice: request.toolChoice,
         apiKey: target.apiKey,
         stripGroups,
       });
@@ -180,6 +184,9 @@ export class LlmGateway {
           return {
             text: parsed.text,
             reasoning: parsed.reasoning,
+            ...(parsed.toolCalls && parsed.toolCalls.length > 0
+              ? { toolCalls: parsed.toolCalls }
+              : {}),
             finishReason: parsed.finishReason,
             usage: {
               inputTokens: parsed.usage.inputTokens ?? 0,
@@ -207,6 +214,11 @@ export class LlmGateway {
         let fullReasoning = '';
         let finishReason: string | null = null;
         let receivedTerminalSignal = false;
+        const directToolCalls: LlmToolCall[] = [];
+        const streamedToolCalls = new Map<
+          number,
+          { id: string; name: string; argumentsJson: string }
+        >();
         const usage: { inputTokens: number; cachedTokens: number; outputTokens: number } = {
           inputTokens: 0,
           cachedTokens: 0,
@@ -224,13 +236,38 @@ export class LlmGateway {
           if (parsed.usage.outputTokens !== undefined) {
             usage.outputTokens = parsed.usage.outputTokens;
           }
-          if (parsed.text || parsed.reasoning) {
+          if (parsed.toolCalls && parsed.toolCalls.length > 0) {
+            directToolCalls.push(...parsed.toolCalls);
+            emittedDelta = true;
+          }
+          if (parsed.toolCallDeltas && parsed.toolCallDeltas.length > 0) {
+            for (const td of parsed.toolCallDeltas) {
+              const slot = streamedToolCalls.get(td.index) ?? {
+                id: '',
+                name: '',
+                argumentsJson: '',
+              };
+              if (td.id) slot.id = td.id;
+              if (td.name) slot.name += td.name;
+              if (td.argumentsDelta) slot.argumentsJson += td.argumentsDelta;
+              streamedToolCalls.set(td.index, slot);
+            }
+            emittedDelta = true;
+          }
+          if (
+            parsed.text ||
+            parsed.reasoning ||
+            (parsed.toolCallDeltas && parsed.toolCallDeltas.length > 0)
+          ) {
             fullText += parsed.text;
             fullReasoning += parsed.reasoning;
             emittedDelta = true;
             request.onDelta?.({
               ...(parsed.text ? { text: parsed.text } : {}),
               ...(parsed.reasoning ? { reasoning: parsed.reasoning } : {}),
+              ...(parsed.toolCallDeltas && parsed.toolCallDeltas.length > 0
+                ? { toolCallDeltas: parsed.toolCallDeltas }
+                : {}),
             });
           }
         };
@@ -252,10 +289,23 @@ export class LlmGateway {
           throw new LlmStreamTruncatedError(fullText, fullReasoning);
         }
 
+        const mergedToolCalls: LlmToolCall[] = [
+          ...directToolCalls,
+          ...[...streamedToolCalls.entries()]
+            .sort((a, b) => a[0] - b[0])
+            .filter(([, item]) => item.name.length > 0)
+            .map(([idx, item]) => ({
+              id: item.id || `stream_call_${idx}_${item.name}`,
+              name: item.name,
+              argumentsJson: item.argumentsJson || '{}',
+            })),
+        ];
+
         const finalUsage: LlmUsage = { ...usage };
         return {
           text: fullText,
           reasoning: fullReasoning,
+          ...(mergedToolCalls.length > 0 ? { toolCalls: mergedToolCalls } : {}),
           finishReason,
           usage: finalUsage,
           latencyMs: Math.max(0, this.now() - startedAt),

@@ -1,6 +1,7 @@
 import type { Character, MessageVisibility, Session } from '@storyweave/core';
-import { BookmarkPlus, Cpu, Eye, Lock, Trash2, Users } from 'lucide-react';
+import { BookmarkPlus, Cpu, Eye, Lock, Pin, Trash2, Users } from 'lucide-react';
 import { useState } from 'react';
+import { Link } from 'react-router-dom';
 import { createEntityId } from '../../services/runtime';
 import { useNarrativeAssetStore } from '../../stores/narrativeAssetStore';
 
@@ -23,6 +24,7 @@ export function GroupTurnToolbar({
   const [memoryOpen, setMemoryOpen] = useState(false);
   const [memOwner, setMemOwner] = useState<string>('public');
   const [memText, setMemText] = useState('');
+  const [memPinned, setMemPinned] = useState(true);
 
   const sessionMemories = memories.filter((m) => m.sessionId === session.id);
   const isPrivate = visibility.mode === 'private';
@@ -57,6 +59,7 @@ export function GroupTurnToolbar({
       keywords: [],
       sourceMessageIds: [],
       importance: 7,
+      pinned: memPinned,
       createdAt: now,
       updatedAt: now,
     });
@@ -185,6 +188,22 @@ export function GroupTurnToolbar({
             >
               添加
             </button>
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[10px]">
+            <label className="flex cursor-pointer items-center gap-1">
+              <input
+                type="checkbox"
+                checked={memPinned}
+                onChange={(e) => setMemPinned(e.target.checked)}
+              />
+              <Pin className="h-2.5 w-2.5" />
+              <span style={{ color: 'var(--sw-text-muted)' }}>
+                常驻静态前缀（取消后按关键词相关性召回）
+              </span>
+            </label>
+            <Link to="/memory" className="underline" style={{ color: 'var(--sw-primary)' }}>
+              进入记忆中心 →
+            </Link>
           </div>
           {sessionMemories.length > 0 && (
             <div className="max-h-24 space-y-1 overflow-y-auto">

@@ -284,6 +284,9 @@ export function describeAgentRole(agent: string): {
   if (agent.startsWith('character:')) {
     return { label: `角色 · ${agent.slice('character:'.length)}`, stage: '角色推演' };
   }
+  if (agent.startsWith('tool:')) {
+    return { label: `工具 · ${agent.slice('tool:'.length)}`, stage: '工具调用' };
+  }
   return { label: agent, stage: '执行代理' };
 }
 

@@ -204,6 +204,7 @@ describe('turnRunner 端到端落库与事务隔离验收（DoD #1/#2/#3）', ()
       keywords: [],
       sourceMessageIds: [],
       importance: 9,
+      pinned: true,
       createdAt: NOW,
       updatedAt: NOW,
     };

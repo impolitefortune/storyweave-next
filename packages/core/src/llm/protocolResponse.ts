@@ -1,10 +1,12 @@
 import type { ProviderProtocol } from '../types/provider.js';
-import type { LlmUsage } from './types.js';
+import type { LlmToolCall, LlmToolCallDelta, LlmUsage } from './types.js';
 import { LlmError } from './types.js';
 
 export interface ParsedPayload {
   readonly text: string;
   readonly reasoning: string;
+  readonly toolCalls?: readonly LlmToolCall[];
+  readonly toolCallDeltas?: readonly LlmToolCallDelta[];
   readonly finishReason: string | null;
   readonly usage: Partial<LlmUsage>;
   readonly done: boolean;
@@ -51,15 +53,85 @@ function extractOpenAiUsage(raw: Record<string, unknown> | null): Partial<LlmUsa
   return pickUsage(asNumber(raw['prompt_tokens']), cached, asNumber(raw['completion_tokens']));
 }
 
-function extractGeminiParts(parts: unknown[]): { text: string; reasoning: string } {
+function stringifyArguments(val: unknown): string {
+  if (typeof val === 'string') return val;
+  if (val !== undefined && val !== null) {
+    try {
+      return JSON.stringify(val);
+    } catch {
+      return '{}';
+    }
+  }
+  return '{}';
+}
+
+function extractOpenAiStyleToolCalls(rawList: unknown, prefix: string): LlmToolCall[] {
+  if (!Array.isArray(rawList)) return [];
+  const calls: LlmToolCall[] = [];
+  rawList.forEach((item, idx) => {
+    const rec = asRecord(item);
+    const fn = asRecord(rec?.['function']);
+    const name = asString(fn?.['name']);
+    if (!name) return;
+    calls.push({
+      id: asString(rec?.['id']) ?? `${prefix}_${idx}_${name}`,
+      name,
+      argumentsJson: stringifyArguments(fn?.['arguments']),
+    });
+  });
+  return calls;
+}
+
+function extractOpenAiToolCallDeltas(rawList: unknown): LlmToolCallDelta[] {
+  if (!Array.isArray(rawList)) return [];
+  const deltas: LlmToolCallDelta[] = [];
+  rawList.forEach((item, fallbackIdx) => {
+    const rec = asRecord(item);
+    if (!rec) return;
+    const fn = asRecord(rec['function']);
+    const index = asNumber(rec['index']) ?? fallbackIdx;
+    const id = asString(rec['id']);
+    const name = asString(fn?.['name']);
+    const argumentsDelta = asString(fn?.['arguments']);
+    if (id !== undefined || name !== undefined || argumentsDelta !== undefined) {
+      deltas.push({
+        index,
+        ...(id !== undefined ? { id } : {}),
+        ...(name !== undefined ? { name } : {}),
+        ...(argumentsDelta !== undefined ? { argumentsDelta } : {}),
+      });
+    }
+  });
+  return deltas;
+}
+
+function extractGeminiParts(parts: unknown[]): {
+  text: string;
+  reasoning: string;
+  toolCalls: LlmToolCall[];
+} {
   let text = '';
   let reasoning = '';
-  for (const part of parts) {
+  const toolCalls: LlmToolCall[] = [];
+  parts.forEach((part, idx) => {
     const rec = asRecord(part);
-    if (rec?.['thought'] === true) reasoning += asString(rec['text']) ?? '';
-    else text += asString(rec?.['text']) ?? '';
-  }
-  return { text, reasoning };
+    if (!rec) return;
+    const fnCall = asRecord(rec['functionCall']);
+    if (fnCall) {
+      const name = asString(fnCall['name']);
+      if (name) {
+        toolCalls.push({
+          id: asString(fnCall['id']) ?? `gemini_call_${idx}_${name}`,
+          name,
+          argumentsJson: stringifyArguments(fnCall['args']),
+        });
+      }
+      return;
+    }
+    if (rec['thought'] === true) reasoning += asString(rec['text']) ?? '';
+    else text += asString(rec['text']) ?? '';
+  });
+  return { text, reasoning, toolCalls };
 }
 
 /** 解析非流式 JSON 响应 */
@@ -79,9 +151,11 @@ export function parseNonStreamResponse(protocol: ProviderProtocol, rawText: stri
     const choices = Array.isArray(root['choices']) ? root['choices'] : [];
     const first = asRecord(choices[0]);
     const message = asRecord(first?.['message']);
+    const toolCalls = extractOpenAiStyleToolCalls(message?.['tool_calls'], 'openai_call');
     return {
       text: asString(message?.['content']) ?? '',
       reasoning: asString(message?.['reasoning_content']) ?? asString(message?.['reasoning']) ?? '',
+      ...(toolCalls.length > 0 ? { toolCalls } : {}),
       finishReason: asString(first?.['finish_reason']) ?? null,
       usage: extractOpenAiUsage(asRecord(root['usage'])),
       done: true,
@@ -92,15 +166,27 @@ export function parseNonStreamResponse(protocol: ProviderProtocol, rawText: stri
     const blocks = Array.isArray(root['content']) ? root['content'] : [];
     let text = '';
     let reasoning = '';
-    for (const block of blocks) {
+    const toolCalls: LlmToolCall[] = [];
+    blocks.forEach((block, idx) => {
       const rec = asRecord(block);
       if (rec?.['type'] === 'text') text += asString(rec['text']) ?? '';
       if (rec?.['type'] === 'thinking') reasoning += asString(rec['thinking']) ?? '';
-    }
+      if (rec?.['type'] === 'tool_use') {
+        const name = asString(rec['name']);
+        if (name) {
+          toolCalls.push({
+            id: asString(rec['id']) ?? `anthropic_call_${idx}_${name}`,
+            name,
+            argumentsJson: stringifyArguments(rec['input']),
+          });
+        }
+      }
+    });
     const u = asRecord(root['usage']);
     return {
       text,
       reasoning,
+      ...(toolCalls.length > 0 ? { toolCalls } : {}),
       finishReason: asString(root['stop_reason']) ?? null,
       usage: pickUsage(
         asNumber(u?.['input_tokens']),
@@ -116,11 +202,12 @@ export function parseNonStreamResponse(protocol: ProviderProtocol, rawText: stri
     const first = asRecord(candidates[0]);
     const content = asRecord(first?.['content']);
     const parts = Array.isArray(content?.['parts']) ? content['parts'] : [];
-    const { text, reasoning } = extractGeminiParts(parts);
+    const { text, reasoning, toolCalls } = extractGeminiParts(parts);
     const meta = asRecord(root['usageMetadata']);
     return {
       text,
       reasoning,
+      ...(toolCalls.length > 0 ? { toolCalls } : {}),
       finishReason: asString(first?.['finishReason']) ?? null,
       usage: pickUsage(
         asNumber(meta?.['promptTokenCount']),
@@ -133,9 +220,11 @@ export function parseNonStreamResponse(protocol: ProviderProtocol, rawText: stri
 
   // Ollama
   const message = asRecord(root['message']);
+  const toolCalls = extractOpenAiStyleToolCalls(message?.['tool_calls'], 'ollama_call');
   return {
     text: asString(message?.['content']) ?? '',
     reasoning: asString(message?.['thinking']) ?? '',
+    ...(toolCalls.length > 0 ? { toolCalls } : {}),
     finishReason: asString(root['done_reason']) ?? (root['done'] === true ? 'stop' : null),
     usage: pickUsage(asNumber(root['prompt_eval_count']), undefined, asNumber(root['eval_count'])),
     done: root['done'] === true,
@@ -170,9 +259,11 @@ export function parseStreamPayload(
     const first = asRecord(choices[0]);
     const delta = asRecord(first?.['delta']);
     const finishReason = asString(first?.['finish_reason']) ?? null;
+    const toolCallDeltas = extractOpenAiToolCallDeltas(delta?.['tool_calls']);
     return {
       text: asString(delta?.['content']) ?? '',
       reasoning: asString(delta?.['reasoning_content']) ?? asString(delta?.['reasoning']) ?? '',
+      ...(toolCallDeltas.length > 0 ? { toolCallDeltas } : {}),
       finishReason,
       usage: extractOpenAiUsage(asRecord(root['usage'])),
       done: finishReason !== null && finishReason.length > 0,
@@ -193,9 +284,38 @@ export function parseStreamPayload(
         ),
       };
     }
+    if (evtType === 'content_block_start') {
+      const block = asRecord(root['content_block']);
+      if (block?.['type'] === 'tool_use') {
+        const index = asNumber(root['index']) ?? 0;
+        const id = asString(block['id']);
+        const name = asString(block['name']);
+        if (id || name) {
+          return {
+            ...EMPTY_PAYLOAD,
+            toolCallDeltas: [
+              {
+                index,
+                ...(id ? { id } : {}),
+                ...(name ? { name } : {}),
+              },
+            ],
+          };
+        }
+      }
+      return EMPTY_PAYLOAD;
+    }
     if (evtType === 'content_block_delta') {
       const delta = asRecord(root['delta']);
       const deltaType = asString(delta?.['type']);
+      if (deltaType === 'input_json_delta') {
+        const partial = asString(delta?.['partial_json']) ?? '';
+        const index = asNumber(root['index']) ?? 0;
+        return {
+          ...EMPTY_PAYLOAD,
+          ...(partial ? { toolCallDeltas: [{ index, argumentsDelta: partial }] } : {}),
+        };
+      }
       return {
         ...EMPTY_PAYLOAD,
         text: deltaType === 'text_delta' ? (asString(delta?.['text']) ?? '') : '',
@@ -219,12 +339,13 @@ export function parseStreamPayload(
     const first = asRecord(candidates[0]);
     const content = asRecord(first?.['content']);
     const parts = Array.isArray(content?.['parts']) ? content['parts'] : [];
-    const { text, reasoning } = extractGeminiParts(parts);
+    const { text, reasoning, toolCalls } = extractGeminiParts(parts);
     const finishReason = asString(first?.['finishReason']) ?? null;
     const meta = asRecord(root['usageMetadata']);
     return {
       text,
       reasoning,
+      ...(toolCalls.length > 0 ? { toolCalls } : {}),
       finishReason,
       usage: pickUsage(
         asNumber(meta?.['promptTokenCount']),
@@ -238,9 +359,11 @@ export function parseStreamPayload(
   // Ollama NDJSON
   const message = asRecord(root['message']);
   const isDone = root['done'] === true;
+  const toolCalls = extractOpenAiStyleToolCalls(message?.['tool_calls'], 'ollama_call');
   return {
     text: asString(message?.['content']) ?? '',
     reasoning: asString(message?.['thinking']) ?? '',
+    ...(toolCalls.length > 0 ? { toolCalls } : {}),
     finishReason: asString(root['done_reason']) ?? (isDone ? 'stop' : null),
     usage: pickUsage(asNumber(root['prompt_eval_count']), undefined, asNumber(root['eval_count'])),
     done: isDone,

@@ -51,6 +51,13 @@ export const NAV_ITEMS: readonly NavItem[] = [
     summary: '沙箱 HTML + JSON 状态栏，支持规则引擎真源实时驱动',
   },
   {
+    path: '/studio',
+    label: 'AI 创作工坊',
+    group: 'narrative',
+    plannedPhase: 'Phase 5',
+    summary: '对话式生成角色卡、世界书、跑团规则包与状态栏，实时预览一键开玩',
+  },
+  {
     path: '/worldbook',
     label: '世界书',
     group: 'advanced',

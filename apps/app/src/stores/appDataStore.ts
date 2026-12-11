@@ -414,7 +414,9 @@ export const useAppDataStore = create<AppDataState>((set, get) => ({
   },
 
   deleteSession: async (sessionId) => {
-    await getAppRuntime().storage.transaction(['sessions'], 'readwrite', (tx) =>
+    const runtime = getAppRuntime();
+    runtime.memoryRunner?.cancel(sessionId);
+    await runtime.storage.transaction(['sessions'], 'readwrite', (tx) =>
       tx.delete('sessions', sessionId),
     );
     await get().hydrate();

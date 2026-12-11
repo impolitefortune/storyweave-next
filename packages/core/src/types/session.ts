@@ -123,6 +123,41 @@ export const NarrativeModulesConfigSchema = z.object({
 });
 export type NarrativeModulesConfig = z.infer<typeof NarrativeModulesConfigSchema>;
 
+/** 分层增量记忆配置（保留最近 N 楼 + 专用总结模型并发补录 + 相关性检索） */
+export const SessionMemoryConfigSchema = z.object({
+  enabled: z.boolean().default(true),
+  /** 保留最近 N 条对话消息原文进入主上下文窗口 */
+  recentWindowSize: z.number().int().min(4).max(200).default(16),
+  /** 滑出窗口的未总结消息达到该数量时自动触发一轮增量摘要 */
+  summaryBatchSize: z.number().int().min(2).max(60).default(6),
+  /** 每回合相关性检索最多召回的记忆条数（零命中绝不凑数） */
+  retrievalTopK: z.number().int().min(1).max(20).default(5),
+  /** 静态前缀区稳定注入的最近阶段摘要条数（保护 Prompt Cache） */
+  staticSummaryCount: z.number().int().min(0).max(10).default(3),
+  /** 是否在主回合落盘后后台异步并发补录摘要 */
+  autoSummarize: z.boolean().default(true),
+});
+export type SessionMemoryConfig = z.infer<typeof SessionMemoryConfigSchema>;
+
+/** RP 专用 Function Calling 工具配置 */
+export const SessionToolConfigSchema = z.object({
+  enabled: z.boolean().default(true),
+  enableHistorySearch: z.boolean().default(true),
+  enableDiceRoll: z.boolean().default(true),
+  enableWebSearch: z.boolean().default(false),
+  /** 单回合最大工具迭代轮次（防死循环） */
+  maxRounds: z.number().int().min(1).max(8).default(4),
+  /** 单次工具执行超时时间（毫秒） */
+  toolTimeoutMs: z.number().int().min(1000).max(60000).default(12000),
+});
+export type SessionToolConfig = z.infer<typeof SessionToolConfigSchema>;
+
+export const DEFAULT_SESSION_MEMORY_CONFIG: SessionMemoryConfig = SessionMemoryConfigSchema.parse(
+  {},
+);
+
+export const DEFAULT_SESSION_TOOL_CONFIG: SessionToolConfig = SessionToolConfigSchema.parse({});
+
 /** 会话配置 */
 export const SessionSchema = z.object({
   id: EntityIdSchema,
@@ -142,6 +177,8 @@ export const SessionSchema = z.object({
     enableDirector: false,
     enableNarrator: false,
   }),
+  memoryConfig: SessionMemoryConfigSchema.optional(),
+  toolConfig: SessionToolConfigSchema.optional(),
   activeLeafMessageId: EntityIdSchema.nullable().default(null),
   createdAt: TimestampSchema,
   updatedAt: TimestampSchema,
@@ -190,6 +227,13 @@ export const MessageSchema = z
   });
 export type Message = z.infer<typeof MessageSchema>;
 
+/** 记忆覆盖的楼层区间（1-based，便于溯源） */
+export const MemoryTurnRangeSchema = z.object({
+  startFloor: z.number().int().positive(),
+  endFloor: z.number().int().positive(),
+});
+export type MemoryTurnRange = z.infer<typeof MemoryTurnRangeSchema>;
+
 /** 长期记忆 / 阶段摘要（ownerCharacterId 为 null 表示公开记忆，否则为角色私有记忆） */
 export const MemorySchema = z.object({
   id: EntityIdSchema,
@@ -200,6 +244,10 @@ export const MemorySchema = z.object({
   keywords: z.array(z.string().trim().min(1)).default([]),
   sourceMessageIds: z.array(EntityIdSchema).default([]),
   importance: z.number().min(0).max(10).default(5),
+  /** 是否钉住在静态长期记忆区（不受动态召回筛选遗漏；未填视为 false） */
+  pinned: z.boolean().optional(),
+  /** 阶段摘要对应的原文楼层区间 */
+  turnRange: MemoryTurnRangeSchema.optional(),
   createdAt: TimestampSchema,
   updatedAt: TimestampSchema,
 });
@@ -218,12 +266,36 @@ export const TurnTraceAgentLogSchema = z.object({
   latencyMs: z.number().int().nonnegative(),
 });
 
+/** 单回合记忆相关性召回溯源记录 */
+export const TurnTraceMemoryHitSchema = z.object({
+  memoryId: EntityIdSchema,
+  kind: z.enum(['fact', 'summary']),
+  score: z.number().nonnegative(),
+  matchedTerms: z.array(z.string()).default([]),
+  excerpt: z.string(),
+  ownerCharacterId: EntityIdSchema.nullable().default(null),
+});
+export type TurnTraceMemoryHit = z.infer<typeof TurnTraceMemoryHitSchema>;
+
+/** 单回合 Function Calling 工具调用追踪记录 */
+export const TurnTraceToolCallSchema = z.object({
+  callId: z.string().trim().min(1),
+  toolName: z.string().trim().min(1),
+  argsSummary: z.string(),
+  resultSummary: z.string(),
+  status: z.enum(['ok', 'error', 'timeout', 'aborted']),
+  latencyMs: z.number().int().nonnegative(),
+});
+export type TurnTraceToolCall = z.infer<typeof TurnTraceToolCallSchema>;
+
 export const TurnTraceSchema = z.object({
   id: EntityIdSchema,
   sessionId: EntityIdSchema,
   messageId: EntityIdSchema.nullable().default(null),
   requestMessages: z.array(TurnTraceMessageSchema).default([]),
   matchedWorldbookEntryIds: z.array(EntityIdSchema).default([]),
+  retrievedMemoryHits: z.array(TurnTraceMemoryHitSchema).optional(),
+  toolCalls: z.array(TurnTraceToolCallSchema).optional(),
   ruleSettlement: z.record(z.string(), z.unknown()).nullable().default(null),
   agentLogs: z.array(TurnTraceAgentLogSchema).default([]),
   createdAt: TimestampSchema,

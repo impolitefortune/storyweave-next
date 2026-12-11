@@ -9,9 +9,11 @@ import {
   type Provider,
 } from '@storyweave/core';
 import { createWebPlatformRuntime, type PlatformRuntime } from '@storyweave/platform';
+import { MemoryJobRunner } from './memoryJobRunner';
 
 export interface AppRuntime extends PlatformRuntime {
   readonly turnLock: SessionTurnLock;
+  readonly memoryRunner?: MemoryJobRunner;
 }
 
 let cachedRuntime: AppRuntime | null = null;
@@ -31,9 +33,14 @@ export function createEntityId(prefix: string): string {
 export function getAppRuntime(): AppRuntime {
   if (!cachedRuntime) {
     const base = createWebPlatformRuntime();
-    cachedRuntime = {
+    const rt: AppRuntime = {
       ...base,
       turnLock: new SessionTurnLock(),
+    };
+    const runner = new MemoryJobRunner(rt);
+    cachedRuntime = {
+      ...rt,
+      memoryRunner: runner,
     };
   }
   return cachedRuntime;

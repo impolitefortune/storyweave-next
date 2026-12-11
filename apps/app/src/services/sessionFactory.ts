@@ -1,7 +1,10 @@
 import {
   BUILTIN_ZH_RP_PRESET_ID,
+  DEFAULT_SESSION_MEMORY_CONFIG,
+  DEFAULT_SESSION_TOOL_CONFIG,
   type Character,
   type EngineMode,
+  type Message,
   type NarrativeModulesConfig,
   type Persona,
   type Preset,
@@ -16,6 +19,16 @@ export interface SessionFactoryContext {
   readonly presets: readonly Preset[];
 }
 
+export interface SingleCharacterSessionOptions {
+  readonly customTitle?: string;
+  readonly mode?: EngineMode;
+  readonly rulePackId?: string | null;
+  readonly worldbookIds?: readonly string[];
+  readonly uiTemplateId?: string | null;
+  readonly narrativeConfig?: Partial<NarrativeModulesConfig>;
+  readonly initialStatusSnapshot?: Record<string, unknown> | null;
+}
+
 export interface CreateGroupSessionInput {
   readonly characterIds: readonly string[];
   readonly title?: string;
@@ -25,15 +38,12 @@ export interface CreateGroupSessionInput {
   readonly narrativeConfig?: Partial<NarrativeModulesConfig>;
 }
 
-/** 创建单角色会话（兼容自动注入首条开场白与备选开场白 Swipe） */
-export async function createSingleCharacterSession(
-  ctx: SessionFactoryContext,
-  characterId: string,
-  customTitle?: string,
-): Promise<Session> {
-  const char = ctx.characters.find((c) => c.id === characterId);
-  if (!char) throw new Error('角色不存在');
-
+/** 构造单角色会话与可选首条开场白记录（纯组装，便于被任意数据库事务原子复用） */
+export function buildSingleCharacterSessionRecords(
+  char: Character,
+  ctx: Pick<SessionFactoryContext, 'personas' | 'presets'>,
+  options: SingleCharacterSessionOptions = {},
+): { readonly session: Session; readonly firstMessage: Message | null } {
   const now = Date.now();
   const defaultPersona = ctx.personas.find((p) => p.isDefault) ?? ctx.personas[0] ?? null;
   const defaultPreset =
@@ -47,31 +57,31 @@ export async function createSingleCharacterSession(
 
   const session: Session = {
     id: sessionId,
-    title: customTitle?.trim() || `与 ${char.name} 的对话`,
-    mode: 'quick',
+    title: options.customTitle?.trim() || `与 ${char.name} 的对话`,
+    mode: options.mode ?? 'quick',
     isGroup: false,
     personaId: defaultPersona?.id ?? null,
     characterIds: [char.id],
     presetId: defaultPreset?.id ?? null,
-    rulePackId: null,
-    worldbookIds: [],
-    uiTemplateId: null,
+    rulePackId: options.rulePackId ?? null,
+    worldbookIds: options.worldbookIds ? [...options.worldbookIds] : [],
+    uiTemplateId: options.uiTemplateId ?? null,
     activeRouteSlot: 'chat_slot_1',
     narrativeConfig: {
-      enableRuleEngine: true,
-      enablePrivateMemory: false,
-      enableDirector: false,
-      enableNarrator: false,
+      enableRuleEngine: options.narrativeConfig?.enableRuleEngine ?? true,
+      enablePrivateMemory: options.narrativeConfig?.enablePrivateMemory ?? false,
+      enableDirector: options.narrativeConfig?.enableDirector ?? false,
+      enableNarrator: options.narrativeConfig?.enableNarrator ?? false,
     },
+    memoryConfig: { ...DEFAULT_SESSION_MEMORY_CONFIG },
+    toolConfig: { ...DEFAULT_SESSION_TOOL_CONFIG },
     activeLeafMessageId: firstMsgId,
     createdAt: now,
     updatedAt: now,
   };
 
-  await ctx.runtime.storage.transaction(['sessions', 'messages'], 'readwrite', async (tx) => {
-    await tx.put('sessions', session);
-    if (firstMsgId) {
-      await tx.put('messages', {
+  const firstMessage: Message | null = firstMsgId
+    ? {
         id: firstMsgId,
         sessionId,
         parentId: null,
@@ -81,11 +91,35 @@ export async function createSingleCharacterSession(
         swipes: greetings.map((content) => ({ content, createdAt: now })),
         activeSwipeIndex: 0,
         visibility: { mode: 'public' },
-        statusSnapshot: null,
+        statusSnapshot: options.initialStatusSnapshot ?? null,
         debugTraceId: null,
         createdAt: now,
         updatedAt: now,
-      });
+      }
+    : null;
+
+  return { session, firstMessage };
+}
+
+/** 创建单角色会话（兼容自动注入首条开场白与备选开场白 Swipe） */
+export async function createSingleCharacterSession(
+  ctx: SessionFactoryContext,
+  characterId: string,
+  customTitle?: string,
+  options?: Omit<SingleCharacterSessionOptions, 'customTitle'>,
+): Promise<Session> {
+  const char = ctx.characters.find((c) => c.id === characterId);
+  if (!char) throw new Error('角色不存在');
+
+  const { session, firstMessage } = buildSingleCharacterSessionRecords(char, ctx, {
+    ...options,
+    ...(customTitle !== undefined ? { customTitle } : {}),
+  });
+
+  await ctx.runtime.storage.transaction(['sessions', 'messages'], 'readwrite', async (tx) => {
+    await tx.put('sessions', session);
+    if (firstMessage) {
+      await tx.put('messages', firstMessage);
     }
   });
 
@@ -130,6 +164,8 @@ export async function createMultiCharacterGroupSession(
       enableDirector: input.narrativeConfig?.enableDirector ?? false,
       enableNarrator: input.narrativeConfig?.enableNarrator ?? false,
     },
+    memoryConfig: { ...DEFAULT_SESSION_MEMORY_CONFIG },
+    toolConfig: { ...DEFAULT_SESSION_TOOL_CONFIG },
     activeLeafMessageId: null,
     createdAt: now,
     updatedAt: now,

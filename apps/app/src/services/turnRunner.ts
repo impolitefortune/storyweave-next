@@ -17,10 +17,12 @@ import {
   type RulePack,
   type Session,
   type UiTemplate,
+  type WebSearchAdapterConfig,
   type Worldbook,
   type WorldbookEntry,
 } from '@storyweave/core';
 import { createAppLlmGateway, createEntityId, type AppRuntime } from './runtime';
+import { loadWebSearchConfig } from './webSearchConfig';
 
 const MAX_TRACES_PER_SESSION = 20;
 
@@ -103,6 +105,8 @@ export interface ExecuteDualTrackTurnInput {
   readonly visibility: MessageVisibility;
   readonly snapshot: TurnExecutionSnapshot;
   readonly signal: AbortSignalLike;
+  readonly webSearchConfig?: WebSearchAdapterConfig;
+  readonly defaultDiceSeed?: string | number;
   readonly onStageChange?: (stage: DualTrackStage) => void;
   readonly onDelta?: (delta: {
     readonly text?: string;
@@ -167,6 +171,10 @@ export async function executeAndPersistDualTrackTurn(
     providers: snapshot.providers,
     modelRoutes: snapshot.modelRoutes,
     signal: input.signal,
+    httpTransport: runtime.http,
+    resolveSecret: (refId) => runtime.secrets.getSecret(refId),
+    webSearchConfig: input.webSearchConfig ?? loadWebSearchConfig(),
+    ...(input.defaultDiceSeed !== undefined ? { defaultDiceSeed: input.defaultDiceSeed } : {}),
     ...(input.onStageChange ? { onStageChange: input.onStageChange } : {}),
     ...(input.onDelta ? { onDelta: input.onDelta } : {}),
   });
@@ -240,6 +248,8 @@ export async function executeAndPersistDualTrackTurn(
           content: m.content,
         })),
         matchedWorldbookEntryIds: result.primaryPromptResult.worldbookHits.map((h) => h.entryId),
+        retrievedMemoryHits: result.retrievedMemoryHits,
+        toolCalls: result.toolCalls,
         ruleSettlement: result.ruleSettlement,
         agentLogs: result.agentLogs,
         createdAt: doneAt,
@@ -321,6 +331,9 @@ export async function executeAndPersistRegenerateSwipe(
     providers: snapshot.providers,
     modelRoutes: snapshot.modelRoutes,
     signal: input.signal,
+    httpTransport: runtime.http,
+    resolveSecret: (refId) => runtime.secrets.getSecret(refId),
+    webSearchConfig: loadWebSearchConfig(),
     ...(input.onDelta ? { onDelta: input.onDelta } : {}),
   });
 
@@ -367,6 +380,8 @@ export async function executeAndPersistRegenerateSwipe(
           content: m.content,
         })),
         matchedWorldbookEntryIds: result.primaryPromptResult.worldbookHits.map((h) => h.entryId),
+        retrievedMemoryHits: result.retrievedMemoryHits,
+        toolCalls: result.toolCalls,
         ruleSettlement: result.ruleSettlement,
         agentLogs: result.agentLogs,
         createdAt: doneAt,

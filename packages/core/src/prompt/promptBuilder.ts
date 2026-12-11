@@ -207,6 +207,7 @@ export function buildQuickChatPrompt(input: BuildQuickChatPromptInput): BuildQui
   let afterSystemInserted = false;
   let beforeCharWbInserted = false;
   let afterCharWbInserted = false;
+  let memoryPlaceholderInserted = false;
 
   const expandModule = (mod: PresetModule, modIdx: number, target: PromptBlock[]): void => {
     switch (mod.injectionKind) {
@@ -269,6 +270,7 @@ export function buildQuickChatPrompt(input: BuildQuickChatPromptInput): BuildQui
         break;
       }
       case 'placeholder_memory': {
+        memoryPlaceholderInserted = true;
         const memories = (input.memories ?? []).map((m) => m.trim()).filter((m) => m.length > 0);
         if (memories.length > 0) {
           target.push({
@@ -313,6 +315,19 @@ export function buildQuickChatPrompt(input: BuildQuickChatPromptInput): BuildQui
   }
   if (!afterCharWbInserted && scanResult.byPosition.after_char.length > 0) {
     staticBlocks.push(...entriesToBlocks(scanResult.byPosition.after_char, 480));
+  }
+  if (!memoryPlaceholderInserted) {
+    const fallbackMemories = (input.memories ?? [])
+      .map((m) => m.trim())
+      .filter((m) => m.length > 0);
+    if (fallbackMemories.length > 0) {
+      staticBlocks.push({
+        id: 'long_term_memory',
+        role: 'system',
+        content: `【长期记忆】\n${fallbackMemories.join('\n')}`,
+        priority: 400,
+      });
+    }
   }
 
   // 4. 处理 at_depth 世界书与角色卡楼层后指令（postHistoryInstructions）

@@ -1,5 +1,23 @@
 import type { GenerationParams, Provider } from '../types/provider.js';
-import type { DegradableParamGroup, LlmMessage, LlmResponseFormat } from './types.js';
+import {
+  encodeAnthropicPayload,
+  encodeAnthropicToolChoice,
+  encodeAnthropicTools,
+  encodeGeminiPayload,
+  encodeGeminiToolConfig,
+  encodeGeminiTools,
+  encodeOllamaMessages,
+  encodeOpenAiMessages,
+  encodeOpenAiToolChoice,
+  encodeOpenAiTools,
+} from './protocolTools.js';
+import type {
+  DegradableParamGroup,
+  LlmMessage,
+  LlmResponseFormat,
+  LlmToolChoice,
+  LlmToolDefinition,
+} from './types.js';
 
 export interface BuiltProtocolRequest {
   readonly url: string;
@@ -14,29 +32,6 @@ function trimTrailingSlash(url: string): string {
   return url.replace(/\/+$/, '');
 }
 
-function splitSystemAndConversation(messages: readonly LlmMessage[]): {
-  systemText: string;
-  conversation: Array<{ role: 'user' | 'assistant'; content: string }>;
-} {
-  const sysParts: string[] = [];
-  const conv: Array<{ role: 'user' | 'assistant'; content: string }> = [];
-
-  for (const m of messages) {
-    if (m.role === 'system') {
-      if (m.content.trim()) sysParts.push(m.content);
-      continue;
-    }
-    const role: 'user' | 'assistant' = m.role === 'assistant' ? 'assistant' : 'user';
-    const prev = conv[conv.length - 1];
-    if (prev && prev.role === role) {
-      prev.content = `${prev.content}\n\n${m.content}`;
-    } else {
-      conv.push({ role, content: m.content });
-    }
-  }
-  return { systemText: sysParts.join('\n\n'), conversation: conv };
-}
-
 /** 按协议构造标准 HTTP 请求，并记录已携带的可降级参数组 */
 export function buildProtocolRequest(options: {
   provider: Provider;
@@ -45,13 +40,26 @@ export function buildProtocolRequest(options: {
   params: GenerationParams;
   stream: boolean;
   responseFormat?: LlmResponseFormat;
+  tools?: readonly LlmToolDefinition[];
+  toolChoice?: LlmToolChoice;
   apiKey?: string;
   stripGroups: ReadonlySet<DegradableParamGroup>;
 }): BuiltProtocolRequest {
-  const { provider, modelId, messages, params, stream, responseFormat, apiKey, stripGroups } =
-    options;
+  const {
+    provider,
+    modelId,
+    messages,
+    params,
+    stream,
+    responseFormat,
+    tools,
+    toolChoice,
+    apiKey,
+    stripGroups,
+  } = options;
   const base = trimTrailingSlash(provider.baseUrl);
   const includedGroups = new Set<DegradableParamGroup>();
+  const activeTools = !stripGroups.has('tools') && tools && tools.length > 0 ? tools : undefined;
 
   if (provider.protocol === 'openai_compatible') {
     const url = base.endsWith('/chat/completions') ? base : `${base}/chat/completions`;
@@ -63,11 +71,7 @@ export function buildProtocolRequest(options: {
 
     const bodyObj: Record<string, unknown> = {
       model: modelId,
-      messages: messages.map((m) => ({
-        role: m.role,
-        content: m.content,
-        ...(m.name ? { name: m.name } : {}),
-      })),
+      messages: encodeOpenAiMessages(messages),
       stream,
     };
     if (params.temperature !== undefined) bodyObj['temperature'] = params.temperature;
@@ -111,6 +115,11 @@ export function buildProtocolRequest(options: {
             };
       includedGroups.add('response_format');
     }
+    if (activeTools) {
+      bodyObj['tools'] = encodeOpenAiTools(activeTools);
+      if (toolChoice) bodyObj['tool_choice'] = encodeOpenAiToolChoice(toolChoice);
+      includedGroups.add('tools');
+    }
 
     return { url, headers, body: JSON.stringify(bodyObj), streamFormat: 'sse', includedGroups };
   }
@@ -124,7 +133,7 @@ export function buildProtocolRequest(options: {
     };
     if (apiKey) headers['x-api-key'] = apiKey;
 
-    const { systemText, conversation } = splitSystemAndConversation(messages);
+    const { systemText, conversation } = encodeAnthropicPayload(messages);
     const bodyObj: Record<string, unknown> = {
       model: modelId,
       max_tokens: params.maxTokens ?? 4096,
@@ -141,6 +150,11 @@ export function buildProtocolRequest(options: {
       bodyObj['thinking'] = { type: 'enabled', budget_tokens: params.thinkingBudget };
       includedGroups.add('thinking');
     }
+    if (activeTools) {
+      bodyObj['tools'] = encodeAnthropicTools(activeTools);
+      if (toolChoice) bodyObj['tool_choice'] = encodeAnthropicToolChoice(toolChoice);
+      includedGroups.add('tools');
+    }
 
     return { url, headers, body: JSON.stringify(bodyObj), streamFormat: 'sse', includedGroups };
   }
@@ -155,7 +169,7 @@ export function buildProtocolRequest(options: {
     };
     if (apiKey) headers['x-goog-api-key'] = apiKey;
 
-    const { systemText, conversation } = splitSystemAndConversation(messages);
+    const { systemText, contents } = encodeGeminiPayload(messages);
     const generationConfig: Record<string, unknown> = {};
     if (params.temperature !== undefined) generationConfig['temperature'] = params.temperature;
     if (params.maxTokens !== undefined) generationConfig['maxOutputTokens'] = params.maxTokens;
@@ -176,13 +190,15 @@ export function buildProtocolRequest(options: {
     }
 
     const bodyObj: Record<string, unknown> = {
-      contents: conversation.map((m) => ({
-        role: m.role === 'assistant' ? 'model' : 'user',
-        parts: [{ text: m.content }],
-      })),
+      contents,
       ...(systemText ? { systemInstruction: { parts: [{ text: systemText }] } } : {}),
       ...(Object.keys(generationConfig).length > 0 ? { generationConfig } : {}),
     };
+    if (activeTools) {
+      bodyObj['tools'] = encodeGeminiTools(activeTools);
+      if (toolChoice) bodyObj['toolConfig'] = encodeGeminiToolConfig(toolChoice);
+      includedGroups.add('tools');
+    }
 
     return { url, headers, body: JSON.stringify(bodyObj), streamFormat: 'sse', includedGroups };
   }
@@ -217,13 +233,17 @@ export function buildProtocolRequest(options: {
 
   const bodyObj: Record<string, unknown> = {
     model: modelId,
-    messages: messages.map((m) => ({ role: m.role, content: m.content })),
+    messages: encodeOllamaMessages(messages),
     stream,
     ...(Object.keys(opts).length > 0 ? { options: opts } : {}),
   };
   if (!stripGroups.has('response_format') && responseFormat && responseFormat.type !== 'text') {
     bodyObj['format'] = responseFormat.type === 'json_object' ? 'json' : responseFormat.schema;
     includedGroups.add('response_format');
+  }
+  if (activeTools) {
+    bodyObj['tools'] = encodeOpenAiTools(activeTools);
+    includedGroups.add('tools');
   }
 
   return { url, headers, body: JSON.stringify(bodyObj), streamFormat: 'ndjson', includedGroups };

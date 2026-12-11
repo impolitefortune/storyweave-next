@@ -1,11 +1,14 @@
 import {
   applyRegexPipeline,
   buildQuickChatPrompt,
+  prepareLayeredMemoryContext,
+  toTraceMemoryHit,
   type AbortSignalLike,
   type BuildQuickChatPromptResult,
   type Character,
   type LlmMessage,
   type LlmResult,
+  type Memory,
   type Message,
   type ModelRoute,
   type Persona,
@@ -13,6 +16,7 @@ import {
   type Provider,
   type RegexRule,
   type Session,
+  type TurnTraceMemoryHit,
   type Worldbook,
   type WorldbookEntry,
 } from '@storyweave/core';
@@ -26,6 +30,12 @@ export interface PromptContextSnapshot {
   readonly worldbooks: readonly Worldbook[];
   readonly worldbookEntries: readonly WorldbookEntry[];
   readonly regexRules: readonly RegexRule[];
+  readonly memories?: readonly Memory[];
+}
+
+export interface SessionQuickPromptPreview extends BuildQuickChatPromptResult {
+  readonly retrievedMemoryHits: TurnTraceMemoryHit[];
+  readonly droppedOldMessageCount: number;
 }
 
 export interface ExecuteTurnInput {
@@ -44,13 +54,13 @@ export interface ExecuteTurnOutput {
   readonly finalText: string;
 }
 
-/** 根据当前会话与全局数据快照构建轻聊发包上下文 */
+/** 根据当前会话与全局数据快照构建发包预览上下文（与实发共用分层记忆窗口与相关性召回） */
 export function buildSessionQuickPrompt(
   session: Session,
   historyMessages: readonly Message[],
   snapshot: PromptContextSnapshot,
   userInput?: string,
-): BuildQuickChatPromptResult {
+): SessionQuickPromptPreview {
   const activeCharacters = session.characterIds
     .map((id) => snapshot.characters.find((c) => c.id === id))
     .filter((c): c is Character => c !== undefined);
@@ -61,14 +71,24 @@ export function buildSessionQuickPrompt(
     ? snapshot.presetModules.filter((m) => m.presetId === session.presetId)
     : undefined;
 
-  const history: LlmMessage[] = historyMessages
+  const sessionMemories = (snapshot.memories ?? []).filter((m) => m.sessionId === session.id);
+  const layered = prepareLayeredMemoryContext({
+    historyMessages,
+    allMemories: sessionMemories,
+    ...(userInput !== undefined ? { userInput } : {}),
+    config: session.memoryConfig,
+    viewerCharacterId: activeCharacters[0]?.id ?? null,
+    enablePrivateMemory: session.isGroup && session.narrativeConfig.enablePrivateMemory,
+  });
+
+  const history: LlmMessage[] = layered.windowedMessages
     .filter((m) => m.role === 'user' || m.role === 'assistant')
     .map((m) => ({
       role: m.role === 'user' ? 'user' : 'assistant',
       content: getActiveSwipeContent(m),
     }));
 
-  return buildQuickChatPrompt({
+  const built = buildQuickChatPrompt({
     ...(activeCharacters[0] ? { character: activeCharacters[0] } : {}),
     ...(activeCharacters.length > 1 ? { characters: activeCharacters } : {}),
     ...(persona ? { persona } : {}),
@@ -77,10 +97,18 @@ export function buildSessionQuickPrompt(
     worldbookEntries: snapshot.worldbookEntries,
     boundWorldbookIds: session.worldbookIds,
     regexRules: snapshot.regexRules,
+    memories: layered.staticMemoryLines,
     history,
     ...(userInput !== undefined ? { userInput } : {}),
     sessionId: session.id,
+    ...(layered.dynamicMemoryBlock ? { extraDynamicBlocks: [layered.dynamicMemoryBlock] } : {}),
   });
+
+  return {
+    ...built,
+    retrievedMemoryHits: layered.retrievedHits.map(toTraceMemoryHit),
+    droppedOldMessageCount: layered.droppedOldMessageCount,
+  };
 }
 
 /** 执行单次 LLM 回合调用（自动区分路由槽位与回退服务商、流式/非流式及 output 正则清洗） */

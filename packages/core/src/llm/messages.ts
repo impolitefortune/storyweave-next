@@ -56,7 +56,17 @@ export function estimateTokens(text: string): number {
 }
 
 function estimateMessageTokens(msg: LlmMessage): number {
-  return estimateTokens(msg.content) + 4;
+  let extra = 0;
+  if (msg.toolCalls && msg.toolCalls.length > 0) {
+    for (const tc of msg.toolCalls) {
+      extra += estimateTokens(tc.name) + estimateTokens(tc.argumentsJson) + 8;
+    }
+  }
+  return estimateTokens(msg.content) + extra + 4;
+}
+
+function hasToolCalls(msg: LlmMessage): boolean {
+  return Boolean(msg.toolCalls && msg.toolCalls.length > 0);
 }
 
 function mergeAdjacentMessages(messages: readonly LlmMessage[]): LlmMessage[] {
@@ -67,7 +77,9 @@ function mergeAdjacentMessages(messages: readonly LlmMessage[]): LlmMessage[] {
       prev &&
       prev.role === msg.role &&
       (msg.role === 'user' || msg.role === 'assistant') &&
-      prev.name === msg.name
+      prev.name === msg.name &&
+      !hasToolCalls(prev) &&
+      !hasToolCalls(msg)
     ) {
       result[result.length - 1] = {
         ...prev,
@@ -93,7 +105,9 @@ export function assembleMessages(input: AssembleMessagesInput): AssembleMessages
   const dynamicList = (input.dynamicBlocks ?? [])
     .filter((b) => b.content.trim().length > 0)
     .map((b, idx) => ({ ...b, _idx: idx, _kept: true }));
-  const historyList = (input.history ?? []).filter((m) => m.content.length > 0);
+  const historyList = (input.history ?? []).filter(
+    (m) => m.content.length > 0 || (m.toolCalls !== undefined && m.toolCalls.length > 0),
+  );
 
   let historyStartIndex = 0;
   const droppedBlockIds: string[] = [];
@@ -125,8 +139,14 @@ export function assembleMessages(input: AssembleMessagesInput): AssembleMessages
       droppedBlockIds.push(block.id);
     }
 
-    // 第 2 轮：从最早历史楼层开始裁剪（尽量保留最近对话）
+    // 第 2 轮：从最早历史楼层开始裁剪（尽量保留最近对话，且不留下孤立的 tool 响应消息）
     while (totalTokens() > budget && historyStartIndex < historyList.length) {
+      historyStartIndex += 1;
+    }
+    while (
+      historyStartIndex < historyList.length &&
+      historyList[historyStartIndex]?.role === 'tool'
+    ) {
       historyStartIndex += 1;
     }
 

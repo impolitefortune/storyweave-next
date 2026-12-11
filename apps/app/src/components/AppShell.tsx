@@ -22,6 +22,10 @@ export function AppShell({ children }: AppShellProps) {
   const isChatRoute = location.pathname === '/';
   const isWideWorkspace =
     location.pathname === '/templates' ||
+    location.pathname === '/studio' ||
+    location.pathname === '/analytics' ||
+    location.pathname === '/memory' ||
+    location.pathname === '/tools' ||
     location.pathname === '/rules' ||
     location.pathname.startsWith('/rules/');
   const currentNav =

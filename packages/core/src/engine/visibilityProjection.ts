@@ -40,6 +40,8 @@ export interface ProjectCharacterPromptInput extends Omit<
   readonly userInputVisibility?: MessageVisibility;
   /** 本轮可选的舞台/导演提示（仅对目标角色生效） */
   readonly stageDirection?: string;
+  /** 若调用方已完成分层记忆预处理，可直接传入静态记忆文本以跳过全量直注 */
+  readonly overrideStaticMemories?: readonly string[];
 }
 
 /**
@@ -162,11 +164,13 @@ export function projectPromptForCharacter(
     isGroup: input.isGroup,
   });
 
-  const visibleMemories = filterMemoriesForCharacter(
-    input.allMemories,
-    input.targetCharacter.id,
-    input.enablePrivateMemory,
-  ).map((m) => (m.ownerCharacterId ? `[私有记忆] ${m.content}` : m.content));
+  const visibleMemories = input.overrideStaticMemories
+    ? [...input.overrideStaticMemories]
+    : filterMemoriesForCharacter(
+        input.allMemories,
+        input.targetCharacter.id,
+        input.enablePrivateMemory,
+      ).map((m) => (m.ownerCharacterId ? `[私有记忆] ${m.content}` : m.content));
 
   const extraDynamicBlocks: PromptBlock[] = [...(input.extraDynamicBlocks ?? [])];
 

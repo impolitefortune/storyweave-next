@@ -1,0 +1,97 @@
+@import 'tailwindcss';
+
+:root {
+  --sw-bg: #0b0b0b;
+  --sw-surface: #121212;
+  --sw-surface-low: #141414;
+  --sw-surface-high: #1e1e1e;
+  --sw-surface-variant: #252525;
+  --sw-primary: #f2f2f2;
+  --sw-on-primary: #10100f;
+  --sw-primary-container: #262626;
+  --sw-on-primary-container: #ededea;
+  --sw-text: #f2f2f2;
+  --sw-text-muted: #a8a8a8;
+  --sw-outline: #3a3a3a;
+  --sw-outline-variant: #242424;
+  --sw-error: #f2b8b5;
+  --sw-card-radius: 28px;
+  --sw-control-radius: 12px;
+  --sw-border-width: 1px;
+  --sw-font-scale: 1;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  background-color: var(--sw-bg);
+  color: var(--sw-text);
+  font-family:
+    'Inter',
+    -apple-system,
+    BlinkMacSystemFont,
+    'PingFang SC',
+    'Hiragino Sans GB',
+    'Microsoft YaHei',
+    sans-serif;
+  font-size: calc(15px * var(--sw-font-scale));
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
+  transition:
+    background-color 180ms ease,
+    color 180ms ease;
+}
+
+.sw-card {
+  background-color: var(--sw-surface-high);
+  border-radius: var(--sw-card-radius);
+  border: var(--sw-border-width) solid var(--sw-outline-variant);
+}
+
+.sw-control {
+  border-radius: var(--sw-control-radius);
+}
+
+.sw-markdown p {
+  margin: 0;
+}
+
+.sw-markdown p + p {
+  margin-top: 0.65em;
+}
+
+.sw-markdown em {
+  opacity: 0.88;
+}
+
+.sw-markdown blockquote {
+  margin: 0.5em 0;
+  padding-left: 0.75em;
+  border-left: 2px solid var(--sw-outline);
+  color: var(--sw-text-muted);
+}
+
+.sw-markdown pre {
+  overflow-x: auto;
+  padding: 0.65rem 0.75rem;
+  border-radius: var(--sw-control-radius);
+  background-color: var(--sw-surface-low);
+  font-size: 0.85em;
+}
+
+.sw-markdown code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.9em;
+}
+
+.sw-markdown ul,
+.sw-markdown ol {
+  margin: 0.4em 0;
+  padding-left: 1.25rem;
+}

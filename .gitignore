@@ -1,0 +1,24 @@
+# 依赖与构建产物
+node_modules/
+dist/
+build/
+coverage/
+*.tsbuildinfo
+
+# 本地环境变量与密钥
+.env
+.env.*
+!.env.example
+
+# 移动端与桌面端构建缓存
+apps/app/android/app/build/
+apps/app/ios/App/Pods/
+apps/app/src-tauri/target/
+
+# 系统与编辑器文件
+.DS_Store
+Thumbs.db
+.vscode/*
+!.vscode/extensions.json
+.idea/
+*.log
